@@ -1,0 +1,86 @@
+# docker-compose.yml
+# Runs the standalone options-backtester as a one-shot batch container.
+#
+# Usage
+# ─────
+#   docker compose up --build          # build image + run backtest
+#   docker compose up                  # re-run without rebuilding
+#   docker compose logs -f backtester  # follow live output
+#   docker compose down                # clean up stopped container
+#
+# Results are written to ./output/ on the host (bind-mounted into the
+# container at /app/output).
+
+services:
+
+  backtester:
+    # ── Build ───────────────────────────────────────────────────────────────
+    build:
+      context: .
+      dockerfile: Dockerfile
+      # Separate the builder and runtime cache namespaces so that bumping
+      # requirements.txt does not bust the source-copy layer.
+      target: runtime
+
+    image: options-backtester:latest
+
+    container_name: options_backtester
+
+    # ── Runtime environment ─────────────────────────────────────────────────
+    environment:
+      # Keeps Python output line-buffered so logs stream in real time.
+      PYTHONUNBUFFERED: "1"
+      # Prevents Python from writing .pyc files inside the container.
+      PYTHONDONTWRITEBYTECODE: "1"
+      # yfinance respects this proxy variable when running behind a corporate
+      # proxy; leave blank for direct internet access.
+      HTTPS_PROXY: "${HTTPS_PROXY:-}"
+
+    # ── Volumes ─────────────────────────────────────────────────────────────
+    volumes:
+      # Persist any file output the backtester writes to /app/output.
+      # The host path (./output) is created automatically by Docker Compose.
+      - type: bind
+        source: ./output
+        target: /app/output
+
+    # ── Logging ─────────────────────────────────────────────────────────────
+    # json-file is the default driver; max-size and max-file cap disk usage
+    # for a long backtest that emits a debug line per rebalance period.
+    logging:
+      driver: json-file
+      options:
+        max-size: "20m"
+        max-file: "5"
+
+    # ── Resource limits ─────────────────────────────────────────────────────
+    # The Monte Carlo pricing loops and GBR training are CPU-intensive.
+    # These limits prevent the container from monopolising the host.
+    # Adjust cpus and memory to suit your machine.
+    deploy:
+      resources:
+        limits:
+          cpus: "2.0"
+          memory: 2G
+        reservations:
+          cpus: "0.5"
+          memory: 512M
+
+    # ── Restart policy ──────────────────────────────────────────────────────
+    # This is a batch job: it should run once and stop.
+    # "no" prevents Docker from restarting the container if it exits cleanly
+    # (exit 0) or with an error, which is the correct behaviour for a backtest.
+    restart: "no"
+
+    # ── Network ─────────────────────────────────────────────────────────────
+    # The backtester needs outbound internet access to download SPY data via
+    # yfinance.  No inbound ports are required.
+    # Placing it on an isolated network prevents unintended inter-container
+    # communication if other services are added later.
+    networks:
+      - backtester_net
+
+# ── Top-level network declaration ─────────────────────────────────────────────
+networks:
+  backtester_net:
+    driver: bridge
